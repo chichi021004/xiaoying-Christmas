@@ -211,6 +211,13 @@
   @media (orientation:portrait) and (prefers-reduced-motion:reduce){
     .poem-window{touch-action:pan-y;overscroll-behavior:contain;}
   }
+
+  #scene-compat{position:absolute;inset:0;width:100%;height:100%;display:none;pointer-events:none;}
+  .canvas-wrap.compat-mode #scene{visibility:hidden;}
+  .canvas-wrap.compat-mode #scene-compat{display:block;}
+  .canvas-wrap.compat-mode{overflow:visible;}
+  @media (orientation:portrait){.canvas-wrap.compat-mode #scene-compat{width:100%;height:100%;}}
+
 </style>
 <script id="third-party-notices" type="text/plain">
 The MIT License
@@ -330,6 +337,7 @@ SOFTWARE.
   <!-- 中间圣诞树 -->
   <section class="canvas-wrap">
     <canvas id="scene" role="img" aria-label="3D 粒子圣诞树"></canvas>
+    <canvas id="scene-compat" role="img" aria-label="动态粒子圣诞树（兼容模式）"></canvas>
   </section>
 
   <section class="wish-panel" aria-label="圣诞诗">
@@ -340,6 +348,67 @@ SOFTWARE.
     </div>
   </section>
 </div>
+
+
+<script>
+// Lightweight, GPU-independent renderer for browsers without a usable WebGL context.
+(() => {
+  if (!window.ResizeObserver) window.ResizeObserver = class {
+    constructor(fn){ this.fn=fn; }
+    observe(el){ this.fn([{target:el}]); window.addEventListener('resize',()=>this.fn([{target:el}]),{passive:true}); }
+    unobserve(){} disconnect(){}
+  };
+  const c=document.getElementById('scene-compat'), host=c.parentElement, gl=document.getElementById('scene');
+  const ctx=c.getContext('2d');
+  let active=false, rendered=false, width=0,height=0;
+  const colors=['#ffd5ea','#ff9fc9','#fff7e9','#fbd6a5','#e8aaff'];
+  let seed=4532;
+  const rnd=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+  const points=Array.from({length:1150},()=>{
+    let h=rnd(), theta=rnd()*Math.PI*2, radius=(1-h)*(0.70+0.30*rnd())*(0.82+0.18*Math.cos(h*38));
+    return {h,theta,radius,sz:0.65+rnd()*1.5,color:colors[Math.floor(rnd()*colors.length)],phase:rnd()*6.28};
+  });
+  const snow=Array.from({length:80},()=>({x:rnd(),y:rnd(),speed:0.015+rnd()*0.035,r:0.5+rnd()*1.25,phase:rnd()*6.28}));
+  function resize(){const r=host.getBoundingClientRect(),d=Math.min(devicePixelRatio||1,1.5); width=r.width;height=r.height;c.width=Math.max(1,Math.round(width*d));c.height=Math.max(1,Math.round(height*d));ctx.setTransform(d,0,0,d,0,0);}
+  function dot(x,y,r,color,alpha){ctx.globalAlpha=alpha;ctx.fillStyle=color;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();}
+  function draw(ts){
+    if(!active)return; const t=ts/1000, still=matchMedia('(prefers-reduced-motion: reduce)').matches, time=still?0:t;
+    if(!width||!height){resize();requestAnimationFrame(draw);return;}
+    ctx.clearRect(0,0,width,height);
+    const cx=width/2, portrait=height>width, base=height*(portrait?.73:.79), tall=Math.min(height*(portrait?.47:.57),width*0.84), wide=Math.min(width*.40,tall*.61), top=base-tall;
+    const haze=ctx.createRadialGradient(cx,top+tall*.57,4,cx,top+tall*.57,tall*.72);
+    haze.addColorStop(0,'rgba(255,115,178,.16)');haze.addColorStop(1,'rgba(255,115,178,0)');ctx.globalAlpha=1;ctx.fillStyle=haze;ctx.fillRect(0,0,width,height);
+    for(const p of snow) dot((p.x+0.014*Math.sin(time*.3+p.phase))*width,((p.y+time*p.speed)%1)*height,p.r,'#ffdfed',0.25+0.35*Math.sin(p.phase+time*.6)**2);
+    const spin=time*.26;
+    for(const p of points){
+      const a=p.theta+spin, depth=(Math.sin(a)+1)/2, x=cx+Math.cos(a)*p.radius*wide, y=base-p.h*tall+Math.sin(a)*p.radius*wide*.12;
+      dot(x,y,p.sz*(.7+depth*.55),p.color,(.44+.45*depth)*(.82+.18*Math.sin(p.phase+time*1.3)));
+    }
+    // A gently rotating luminous ribbon, with a tiny glowing heart at the top.
+    for(let j=0;j<320;j++){const h=j/319,a=h*8*Math.PI+spin, r=(1-h)*wide*.96;
+      dot(cx+Math.cos(a)*r,base-h*tall+Math.sin(a)*r*.12,1.0+0.45*Math.sin(j*.22+time), '#fff0c5',.65+.3*Math.sin(a)**2);
+    }
+    const q=Math.max(9,Math.min(17,tall*.055));
+    for(let j=0;j<95;j++){const a=j/95*Math.PI*2,x=16*Math.sin(a)**3,y=13*Math.cos(a)-5*Math.cos(2*a)-2*Math.cos(3*a)-Math.cos(4*a);
+      dot(cx+x*q/16,top-q*1.1-y*q/16,1.5,'#ff90c5',.8);
+    }
+    ctx.globalAlpha=1;
+    if(!still) requestAnimationFrame(draw);
+  }
+  window.noelCompat=()=>{
+    if(active)return;
+    active=true;host.classList.add('compat-mode');gl.setAttribute('aria-hidden','true');
+    if(ctx){ resize(); window.addEventListener('resize',()=>{resize(); if(matchMedia('(prefers-reduced-motion: reduce)').matches)requestAnimationFrame(draw);},{passive:true});requestAnimationFrame(draw);}
+    else c.replaceWith(Object.assign(document.createElement('div'),{textContent:'🎄'}));
+    document.dispatchEvent(new CustomEvent('noel:tree-ready',{detail:performance.now()}));
+    // Keep the personalized wish visible even if another animation fails.
+    document.querySelector('.wish-panel')?.classList.add('tree-ready','revealed');
+  };
+  window.noelFrameRendered=()=>{rendered=true;};
+  gl.addEventListener('webglcontextlost',()=>window.noelCompat());
+  setTimeout(()=>{if(!rendered&&!active)window.noelCompat();},7000);
+})();
+</script>
 
 <script>
 console.warn('Scripts "build/three.js" and "build/three.min.js" are deprecated with r150+, and will be removed with r160. Please use ES Modules or alternatives: https://threejs.org/docs/index.html#manual/en/introduction/Installation'),
@@ -1124,14 +1193,15 @@ const noelPhotoFrames = (() => {
   const recording = document.documentElement.hasAttribute('data-recording');
   let renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: !matchMedia('(pointer: coarse)').matches, powerPreference: 'low-power' });
   } catch (error) {
     canvas.setAttribute('aria-label', '此浏览器无法显示 WebGL 圣诞树');
     console.error(error);
-    document.dispatchEvent(new Event('noel:tree-ready'));
+    window.noelCompat();
     return;
   }
 
+  renderer.debug.onShaderError = () => window.noelCompat();
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(37, 1, 0.1, 80);
   const target = new THREE.Vector3(0, 2.95, 0);
@@ -2372,7 +2442,7 @@ const noelPhotoFrames = (() => {
   const silverRibbonCore = silver && addSilverRibbonCore();
 
   // Render in linear color. Blur bright areas separately so the original grain stays sharp.
-  const targetType = renderer.extensions.has('EXT_color_buffer_float')
+  const targetType = !mobileQuality && renderer.extensions.has('EXT_color_buffer_float')
     ? THREE.HalfFloatType : THREE.UnsignedByteType;
   const makeTarget = () => new THREE.WebGLRenderTarget(1, 1, {
     type: targetType, depthBuffer: false, stencilBuffer: false
@@ -2849,7 +2919,7 @@ const noelPhotoFrames = (() => {
     const fitWidth = 2.65 / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect);
     orbitDistance = Math.max(width < 880 ? 12.65 : 13.1, fitWidth);
     updateCamera();
-    renderer.setPixelRatio(recording ? 1 : Math.min(window.devicePixelRatio || 1, mobileQuality ? 1.65 : 2));
+    renderer.setPixelRatio(recording ? 1 : Math.min(window.devicePixelRatio || 1, mobileQuality ? 1.25 : 2));
     renderer.setSize(width, height, false);
     resizeBrush(width, height);
     renderer.getDrawingBufferSize(screenSize.value);
@@ -2963,7 +3033,11 @@ const noelPhotoFrames = (() => {
 
   resize();
   new ResizeObserver(resize).observe(canvas);
-  renderer.setAnimationLoop(frame);
+  renderer.setAnimationLoop(now => {
+    if (document.querySelector('.canvas-wrap.compat-mode')) { renderer.setAnimationLoop(null); return; }
+    try { frame(now); window.noelFrameRendered(); }
+    catch(error) { console.warn('3D renderer unavailable; using compatibility mode.',error); renderer.setAnimationLoop(null); window.noelCompat(); }
+  });
 })();
 
 </script>
